@@ -1,0 +1,49 @@
+name: Build unsigned iOS IPA
+
+on:
+  push:
+    paths:
+      - 'AppDelegate.swift'
+      - 'ViewController.swift'
+      - 'Info.plist'
+      - 'ChatGPTWebView.xcodeproj/**'
+      - '.github/workflows/build-unsigned-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the device application
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        run: |
+          xcodebuild -version
+          xcodebuild -project ChatGPTWebView.xcodeproj -target ChatGPTWebView \
+            -configuration Release -sdk iphoneos ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/iphoneos" build
+      - name: Package and verify the IPA
+        run: |
+          app="$RUNNER_TEMP/iphoneos/ChatGPTWebView.app"
+          test -f "$app/ChatGPTWebView"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist")" = 16.0
+          test "$(lipo -archs "$app/ChatGPTWebView")" = arm64
+
+          mkdir -p "$RUNNER_TEMP/package/Payload" dist
+          ditto "$app" "$RUNNER_TEMP/package/Payload/ChatGPTWebView.app"
+          ditto -c -k --keepParent "$RUNNER_TEMP/package/Payload" dist/ChatGPTWebView-iOS16-unsigned.ipa
+          unzip -t dist/ChatGPTWebView-iOS16-unsigned.ipa
+          (cd dist && shasum -a 256 ChatGPTWebView-iOS16-unsigned.ipa > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChatGPTWebView-iOS16-unsigned
+          path: dist/
+          if-no-files-found: error
