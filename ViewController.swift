@@ -5,8 +5,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     private static let homeURL = URL(string: "https://chatgpt.com/")!
     private static let loginURL = URL(string: "https://chatgpt.com/auth/login")!
     private static let inAppHosts: Set<String> = [
-        "chatgpt.com", "www.chatgpt.com", "chat.openai.com", "auth.openai.com",
-        "auth0.openai.com", "setup.auth.openai.com", "appleid.apple.com",
+        "chatgpt.com", "chat.openai.com", "auth.openai.com", "auth0.openai.com",
+        "challenges.cloudflare.com", "setup.workos.com", "appleid.apple.com",
         "account.apple.com", "login.live.com", "login.microsoftonline.com"
     ]
 
@@ -103,27 +103,34 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         closeButton.isHidden = popups.isEmpty
     }
 
+    private static func isInAppHost(_ host: String) -> Bool {
+        inAppHosts.contains(host) || host.hasSuffix(".chatgpt.com") || host.hasSuffix(".auth.openai.com")
+    }
+
+    private func showBrowserFallback(title: String, message: String) {
+        guard viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Open browser", style: .default) { [weak self] _ in
+            self?.openBrowserLogin()
+        })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        present(alert, animated: true)
+    }
+
     private func allowTopLevelNavigation(_ action: WKNavigationAction) -> Bool {
         guard let url = action.request.url else { return false }
         if url.absoluteString == "about:blank" { return true }
         guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
-        if Self.inAppHosts.contains(host) { return true }
+        if Self.isInAppHost(host) { return true }
 
         if host == "accounts.google.com" {
-            if presentedViewController == nil {
-                let alert = UIAlertController(
-                    title: "Google sign-in",
-                    message: "Google requires a browser for this sign-in. The browser keeps its own ChatGPT session.",
-                    preferredStyle: .alert
-                )
-                alert.addAction(UIAlertAction(title: "Open browser", style: .default) { [weak self] _ in
-                    self?.openBrowserLogin()
-                })
-                alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-                present(alert, animated: true)
-            }
+            showBrowserFallback(title: "Google sign-in",
+                                message: "Google requires a browser for this sign-in. The browser keeps its own ChatGPT session.")
         } else if action.navigationType == .linkActivated {
             UIApplication.shared.open(url)
+        } else {
+            showBrowserFallback(title: "Page redirected",
+                                message: "This page tried to open \(host). If you were signing in, you can restart sign-in in your browser.")
         }
         return false
     }
@@ -135,7 +142,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             decisionHandler(.allow)
             return
         }
-        if action.request.url?.scheme == "blob", Self.inAppHosts.contains(action.sourceFrame.securityOrigin.host) {
+        if action.request.url?.scheme == "blob", Self.isInAppHost(action.sourceFrame.securityOrigin.host) {
             decisionHandler(.allow)
             return
         }
@@ -164,12 +171,21 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         if webView === mainWebView { activityIndicator.stopAnimating() }
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    private func reportLoadFailure(in webView: WKWebView, error: Error) {
         if webView === mainWebView { activityIndicator.stopAnimating() }
+        guard webView === (popups.last ?? mainWebView) else { return }
+        let loadError = error as NSError
+        if loadError.domain == NSURLErrorDomain && loadError.code == NSURLErrorCancelled { return }
+        showBrowserFallback(title: "Page did not load",
+                            message: "Check your connection, then tap Sign in to try again or open ChatGPT in your browser.")
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        reportLoadFailure(in: webView, error: error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if webView === mainWebView { activityIndicator.stopAnimating() }
+        reportLoadFailure(in: webView, error: error)
     }
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
